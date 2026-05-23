@@ -1,0 +1,96 @@
+package sdk
+
+/*
+#include "qb_strategy.h"
+#include <string.h>
+*/
+import "C"
+import (
+	"time"
+	"unsafe"
+)
+
+// BarFromC converts a C qb_bar_t pointer to a Go Bar.
+func BarFromC(b *C.qb_bar_t) Bar {
+	return Bar{
+		Time:     time.UnixMilli(int64(b.ts_ms)),
+		Open:     float64(b.open),
+		High:     float64(b.high),
+		Low:      float64(b.low),
+		Close:    float64(b.close),
+		Volume:   float64(b.volume),
+		Turnover: float64(b.turnover),
+	}
+}
+
+// TickerFromC converts a C qb_ticker_t pointer to a Go Ticker.
+func TickerFromC(t *C.qb_ticker_t) Ticker {
+	return Ticker{
+		Price: float64(t.price),
+		Time:  time.UnixMilli(int64(t.ts_ms)),
+	}
+}
+
+// PosFromC converts a C qb_position_t pointer to a Go Position.
+// A nil pointer is treated as a flat position.
+func PosFromC(p *C.qb_position_t) Position {
+	if p == nil || p.has_position == 0 {
+		return Position{}
+	}
+	return Position{
+		HasPosition: true,
+		Direction:   int(p.direction),
+		Qty:         float64(p.qty),
+		AvgPrice:    float64(p.avg_price),
+	}
+}
+
+// WriteOut writes a Go Output into a caller-allocated C qb_out_t.
+func WriteOut(out *C.qb_out_t, o Output) {
+	out.action     = C.int(o.Action)
+	out.psar       = C.double(o.PSAR)
+	out.atr14      = C.double(o.Indicators.ATR14)
+	out.atr_rank   = C.double(o.Indicators.ATRRank)
+	out.er         = C.double(o.Indicators.ER)
+	out.atr_ratio  = C.double(o.Indicators.ATRRatio)
+	out.trend_dir  = C.int(o.TrendDir)
+	out.trend_bars = C.int(o.TrendBars)
+
+	if len(o.SignalJSON) > 0 {
+		n := len(o.SignalJSON)
+		cap := int(C.QB_SIGNAL_JSON_CAP) - 1
+		if n > cap {
+			n = cap
+		}
+		C.memcpy(unsafe.Pointer(&out.signal_json[0]), unsafe.Pointer(&o.SignalJSON[0]), C.size_t(n))
+		out.signal_json[n] = 0
+		out.signal_json_len = C.int(n)
+	} else {
+		out.signal_json_len = 0
+	}
+}
+
+// WriteCString writes data into a caller-allocated C char buffer.
+// Returns bytes written (excluding null terminator), or -1 on error.
+func WriteCString(buf *C.char, bufCap int, data []byte) C.int {
+	if buf == nil || bufCap <= 0 {
+		return -1
+	}
+	n := len(data)
+	if n == 0 {
+		*buf = 0
+		return 0
+	}
+	if n >= bufCap {
+		n = bufCap - 1
+	}
+	C.memcpy(unsafe.Pointer(buf), unsafe.Pointer(&data[0]), C.size_t(n))
+	// null-terminate
+	*(*C.char)(unsafe.Pointer(uintptr(unsafe.Pointer(buf)) + uintptr(n))) = 0
+	return C.int(n)
+}
+
+// CheckABI returns true if the caller's ABI version is compatible.
+func CheckABI(callerVersion C.int) bool {
+	return int(callerVersion) == C.QB_ABI_VERSION
+}
