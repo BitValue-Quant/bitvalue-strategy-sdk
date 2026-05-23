@@ -1,5 +1,7 @@
 # bitvalue-strategy-sdk
 
+[中文文档](README.zh.md)
+
 BitValue Strategy ABI — the plug-in contract for building compatible quantitative strategies.
 
 This repository defines **only the interface**: data structures and function signatures that a strategy shared library (`.so`) must implement. Your strategy logic stays entirely in your own fork.
