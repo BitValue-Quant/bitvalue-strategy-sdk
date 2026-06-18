@@ -90,7 +90,22 @@ func WriteCString(buf *C.char, bufCap int, data []byte) C.int {
 	return C.int(n)
 }
 
-// CheckABI returns true if the caller's ABI version is compatible.
+// CheckABI returns true if the caller's ABI version is compatible with a v4
+// strategy. A v4 .so MUST accept abi_version 3 or 4: a v3 caller never invokes
+// the qb_state_* functions, so the same engine serves both. Anything else is
+// rejected (qb_create should return NULL).
 func CheckABI(callerVersion C.int) bool {
-	return int(callerVersion) == C.QB_ABI_VERSION
+	v := int(callerVersion)
+	return v == C.QB_ABI_VERSION || v == 3
+}
+
+// ReadStateBuffer copies bufLen bytes from a C char buffer into a fresh Go
+// slice, for use inside qb_state_import. It reads exactly bufLen bytes and
+// ignores any null terminator (mirrors v3 signal_json_len semantics). Returns
+// nil for a nil buffer or non-positive length.
+func ReadStateBuffer(buf *C.char, bufLen C.int) []byte {
+	if buf == nil || bufLen <= 0 {
+		return nil
+	}
+	return C.GoBytes(unsafe.Pointer(buf), bufLen)
 }

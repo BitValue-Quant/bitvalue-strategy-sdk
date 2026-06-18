@@ -78,7 +78,9 @@ var reg = sdk.NewRegistry[*MyStrategy]()
 
 //export qb_create
 func qb_create(abiVersion C.int, jsonConfig *C.char) unsafe.Pointer {
-    if int(abiVersion) != C.QB_ABI_VERSION { return nil }
+    // CheckABI accepts both 3 and 4 so an older (v3-only) runtime can still
+    // load this v4 .so; a v3 caller simply never invokes the qb_state_* funcs.
+    if !sdk.CheckABI(abiVersion) { return nil }
     s, err := New(sdk.ParseConfig(C.GoString(jsonConfig)))
     if err != nil { return nil }
     return reg.Store(s)
@@ -301,6 +303,13 @@ Full specification: [`include/qb_strategy.h`](include/qb_strategy.h)
 | `qb_snapshot` | `int (void* h, char* buf, int cap)` |
 | `qb_name` | `const char* (void* h)` |
 | `qb_destroy` | `void (void* h)` |
+| `qb_state_export` (v4) | `int (void* h, char* buf, int cap)` |
+| `qb_state_import` (v4) | `int (void* h, const char* buf, int len)` |
+| `qb_state_supported` (v4) | `int (void* h)` |
+
+The first six are mandatory in every ABI version. The three `qb_state_*`
+functions are ABI v4: a pure v3 `.so` omits them and runtimes fall back to
+warmup replay. See **ABI v4 state persistence** below.
 
 ---
 
@@ -326,10 +335,64 @@ Populate when `action != QB_ACTION_NOOP`. Runtimes that only need scalar fields 
 
 ---
 
+## ABI v4 state persistence
+
+ABI v4 adds three functions that let a runtime snapshot and restore the full
+engine state across a process restart — avoiding warmup replay and the loss of
+path-dependent state (retest counters, virtual position, dual SL prices). Spec:
+[`tech-design/strategy-sdk/abi-v4-state-persistence.md`](https://github.com/BitValue-Quant/genie/blob/main/tech-design/strategy-sdk/abi-v4-state-persistence.md).
+
+The SDK provides pure-Go envelope helpers so strategies don't reimplement the
+wire format or checksum:
+
+```go
+//export qb_state_export
+func qb_state_export(h unsafe.Pointer, buf *C.char, cap C.int) C.int {
+    s := reg.Load(h)
+    if s == nil { return sdk.ExportErr }
+    blob, err := sdk.BuildEnvelope(sdk.EnvelopeMeta{
+        StrategyName: s.Name(), StrategyVersion: s.Version(),
+        ExportedAtUnixMs: nowMs(), LastBarCloseUnixMs: s.LastBarCloseMs(), BarCount: s.BarCount(),
+    }, s.StateSnapshot())
+    if err != nil { return sdk.ExportErr }
+    n := sdk.WriteCString(buf, int(cap), blob)
+    if n < 0 { return sdk.ExportErrBufTooSmall } // buf too small -> caller retries larger
+    return n
+}
+
+//export qb_state_import
+func qb_state_import(h unsafe.Pointer, buf *C.char, blen C.int) C.int {
+    s := reg.Load(h)
+    if s == nil { return sdk.StateErrMalformed }
+    env, err := sdk.ParseEnvelope(sdk.ReadStateBuffer(buf, blen))
+    if err != nil { return sdk.StateErrMalformed }
+    if code := env.Validate(s.Name()); code != sdk.StateOK { return C.int(code) }
+    // strategy_version compat is strategy-defined:
+    if !s.AcceptsStateVersion(env.StrategyVersion) { return sdk.StateErrIdentity }
+    var scratch MyState
+    if err := json.Unmarshal(env.State, &scratch); err != nil { return sdk.StateErrMalformed }
+    s.RestoreFrom(scratch) // atomic swap: validate everything first, then assign
+    return sdk.StateOK
+}
+
+//export qb_state_supported
+func qb_state_supported(h unsafe.Pointer) C.int { return 1 }
+```
+
+`import` MUST be atomic: on any non-zero return the engine state must be
+unchanged. The envelope's `checksum_crc32` is an IEEE CRC32 over the canonical
+encoding of the inner `state` object (`sdk.Canonicalize`), so a consumer in any
+language can recompute and verify it.
+
+---
+
 ## ABI Stability
 
-- **v3 is stable**: existing fields will not change offset, type, or semantics.
-- New fields are appended to struct tails only.
+- **v3 types are stable**: `qb_bar_t` / `qb_position_t` / `qb_out_t` existing
+  fields will not change offset, type, or semantics.
+- **v4 is additive**: it adds the three `qb_state_*` functions only; no v3 type
+  or function signature changed, so a v3 `.so` still loads and runs unchanged.
+- New struct fields are appended to tails only.
 - `signal_json` schema evolves freely; consumers parse with `omitempty`-style tolerance.
 
 ---

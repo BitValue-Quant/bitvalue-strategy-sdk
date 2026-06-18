@@ -1,5 +1,10 @@
 // Package sdk provides Go type bindings and CGo helpers for the BitValue
-// Strategy ABI v3. Import this package in your strategy implementation.
+// Strategy ABI v4. Import this package in your strategy implementation.
+//
+// ABI v4 adds state persistence (qb_state_export / qb_state_import /
+// qb_state_supported). The pure-Go envelope helpers for those functions live
+// in state.go (StateEnvelope, BuildEnvelope, ParseEnvelope, VerifyChecksum);
+// the CGo buffer helpers (WriteCString, ReadStateBuffer) live in convert.go.
 package sdk
 
 import "time"

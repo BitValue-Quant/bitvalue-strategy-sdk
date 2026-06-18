@@ -186,6 +186,11 @@ CGO_ENABLED=1 GOOS=linux GOARCH=amd64 \
 | `qb_snapshot` | `int (void* h, char* buf, int cap)` |
 | `qb_name` | `const char* (void* h)` |
 | `qb_destroy` | `void (void* h)` |
+| `qb_state_export`（v4） | `int (void* h, char* buf, int cap)` |
+| `qb_state_import`（v4） | `int (void* h, const char* buf, int len)` |
+| `qb_state_supported`（v4） | `int (void* h)` |
+
+前六个在所有 ABI 版本都必须导出。三个 `qb_state_*` 是 ABI v4 新增：纯 v3 `.so` 不导出它们，runtime 探测缺失后回退 warmup replay。详见下文 **ABI v4 状态持久化**。
 
 ---
 
@@ -211,9 +216,53 @@ CGO_ENABLED=1 GOOS=linux GOARCH=amd64 \
 
 ---
 
+## ABI v4 状态持久化
+
+ABI v4 新增三个函数，让 runtime 在进程重启前后快照并恢复完整引擎状态——避免 warmup replay，也不丢失路径依赖状态（回踩计数、virtual position、双向 SL 价格）。规范见 [`tech-design/strategy-sdk/abi-v4-state-persistence.md`](https://github.com/BitValue-Quant/genie/blob/main/tech-design/strategy-sdk/abi-v4-state-persistence.md)。
+
+SDK 提供纯 Go 信封辅助，策略无需重复实现 wire 格式与校验：
+
+```go
+//export qb_state_export
+func qb_state_export(h unsafe.Pointer, buf *C.char, cap C.int) C.int {
+    s, ok := sdk.LoadHandle[*MyStrategy](h)
+    if !ok { return sdk.ExportErr }
+    blob, err := sdk.BuildEnvelope(sdk.EnvelopeMeta{
+        StrategyName: s.Name(), StrategyVersion: s.Version(),
+        ExportedAtUnixMs: nowMs(), LastBarCloseUnixMs: s.LastBarCloseMs(), BarCount: s.BarCount(),
+    }, s.StateSnapshot())
+    if err != nil { return sdk.ExportErr }
+    n := sdk.WriteCString(buf, int(cap), blob)
+    if n < 0 { return sdk.ExportErrBufTooSmall } // buf 太小 -> 调用方放大重试
+    return n
+}
+
+//export qb_state_import
+func qb_state_import(h unsafe.Pointer, buf *C.char, blen C.int) C.int {
+    s, ok := sdk.LoadHandle[*MyStrategy](h)
+    if !ok { return sdk.StateErrMalformed }
+    env, err := sdk.ParseEnvelope(sdk.ReadStateBuffer(buf, blen))
+    if err != nil { return sdk.StateErrMalformed }
+    if code := env.Validate(s.Name()); code != sdk.StateOK { return C.int(code) }
+    if !s.AcceptsStateVersion(env.StrategyVersion) { return sdk.StateErrIdentity } // strategy_version 兼容由策略自定
+    var scratch MyState
+    if err := json.Unmarshal(env.State, &scratch); err != nil { return sdk.StateErrMalformed }
+    s.RestoreFrom(scratch) // 事务性：先全部校验，再单次赋值替换
+    return sdk.StateOK
+}
+
+//export qb_state_supported
+func qb_state_supported(h unsafe.Pointer) C.int { return 1 }
+```
+
+`import` 必须事务性：任何非零返回时引擎状态必须与调用前一致。信封 `checksum_crc32` 是对内层 `state` 对象 canonical 编码（`sdk.Canonicalize`）的 IEEE CRC32，任何语言的消费方都能重算校验。
+
+---
+
 ## ABI 稳定性承诺
 
-- **v3 稳定**：`qb_bar_t`、`qb_position_t`、`qb_out_t` 现有字段的偏移、类型、语义不会改变
+- **v3 类型稳定**：`qb_bar_t`、`qb_position_t`、`qb_out_t` 现有字段的偏移、类型、语义不会改变
+- **v4 为纯增量**：仅新增三个 `qb_state_*` 函数，未改任何 v3 类型/签名，故 v3 `.so` 仍可被加载运行
 - 新字段只追加到 struct 尾部
 - `signal_json` JSON schema 可自由演进，消费方按 `omitempty` 风格宽松解析
 
