@@ -5,7 +5,7 @@
 `bitvalue-strategy-sdk` 是 BitValue 策略插件的公共 ABI 合约，**public repo**。
 
 职责：
-- 定义 `include/qb_strategy.h`（C ABI v3，语言无关）
+- 定义 `include/qb_strategy.h`（C ABI v4，语言无关；v3 六个生命周期函数 + v4 三个 `qb_state_*` 状态持久化函数）
 - 提供各语言 SDK 辅助包（当前：Go；规划中：Python、Rust）
 - 不包含任何策略逻辑、交易参数或信号生成代码
 
@@ -23,17 +23,19 @@ go/
   qb_strategy.h            ← include/qb_strategy.h 的副本，供 CGo #include 用
   types.go                 ← Bar / Ticker / Position / Action / Output（纯 Go）
   handle.go                ← NewHandle / LoadHandle / DeleteHandle（runtime/cgo）
-  convert.go               ← BarFromC / PosFromC / WriteOut / WriteCString（CGo）
+  convert.go               ← BarFromC / PosFromC / WriteOut / WriteCString / ReadStateBuffer / CheckABI（CGo）
+  state.go                 ← v4 状态信封：StateEnvelope / BuildEnvelope / ParseEnvelope / Validate / Canonicalize（纯 Go）
+  state_test.go            ← 信封往返 + CRC32 校验 + canonicalize 确定性测试
 python/                    ← 规划中
 rust/                      ← 规划中
 ```
 
 ## 开发原则
 
-1. **ABI 向后兼容**：`qb_strategy.h` 中现有 struct 字段不得改变偏移、类型、语义；新字段只追加到尾部
+1. **ABI 向后兼容**：`qb_strategy.h` 中现有 struct 字段不得改变偏移、类型、语义；新字段只追加到尾部。v4 仅**新增** `qb_state_*` 三个函数，未改任何 v3 类型/签名，故 v3 `.so` 仍可被加载
 2. **不含策略逻辑**：任何指标计算、入场条件、参数配置都不属于本仓库
-3. **Go module 版本**：`go/` 目录是独立 Go module，打 tag 格式为 `go/v0.x.x`
-4. **同步 header**：修改 `include/qb_strategy.h` 时必须同步更新 `go/qb_strategy.h`
+3. **Go module 版本**：`go/` 目录是独立 Go module，打 tag 格式为 `go/v0.x.x`（ABI v4 对应 `go/v0.2.0`）
+4. **同步 header**：修改 `include/qb_strategy.h` 时必须同步更新 `go/qb_strategy.h`（两份必须字节一致）
 
 ## 常用命令
 
