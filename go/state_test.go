@@ -175,6 +175,39 @@ func TestParseEnvelopeMalformed(t *testing.T) {
 	}
 }
 
+func TestStateExportCode(t *testing.T) {
+	cases := []struct {
+		blobLen, bufCap, want int
+	}{
+		{10, 64, 10},                   // fits with room to spare
+		{10, 11, 10},                   // fits exactly (blob + null = cap)
+		{10, 10, ExportErrBufTooSmall}, // no room for null terminator
+		{10, 5, ExportErrBufTooSmall},  // far too small
+		{10, 0, ExportErr},             // zero capacity
+		{10, -1, ExportErr},            // negative capacity
+		{0, 1, 0},                      // empty blob needs 1 byte for null
+		{0, 0, ExportErr},              // empty blob, zero cap
+	}
+	for _, c := range cases {
+		if got := stateExportCode(c.blobLen, c.bufCap); got != c.want {
+			t.Errorf("stateExportCode(%d, %d) = %d, want %d", c.blobLen, c.bufCap, got, c.want)
+		}
+	}
+}
+
+func TestABICompatible(t *testing.T) {
+	for _, v := range []int{3, 4} {
+		if !abiCompatible(v) {
+			t.Errorf("abiCompatible(%d) = false, want true", v)
+		}
+	}
+	for _, v := range []int{0, 1, 2, 5, 99, -1} {
+		if abiCompatible(v) {
+			t.Errorf("abiCompatible(%d) = true, want false", v)
+		}
+	}
+}
+
 func TestCanonicalizeDeterministic(t *testing.T) {
 	// Same logical object, different key order and whitespace.
 	a := json.RawMessage(`{"b":2,"a":1,"nested":{"y":true,"x":[3,2,1]}}`)

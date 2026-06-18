@@ -74,8 +74,6 @@ import (
     sdk "github.com/BitValue-Quant/bitvalue-strategy-sdk/go"
 )
 
-var reg = sdk.NewRegistry[*MyStrategy]()
-
 //export qb_create
 func qb_create(abiVersion C.int, jsonConfig *C.char) unsafe.Pointer {
     // CheckABI accepts both 3 and 4 so an older (v3-only) runtime can still
@@ -83,35 +81,37 @@ func qb_create(abiVersion C.int, jsonConfig *C.char) unsafe.Pointer {
     if !sdk.CheckABI(abiVersion) { return nil }
     s, err := New(sdk.ParseConfig(C.GoString(jsonConfig)))
     if err != nil { return nil }
-    return reg.Store(s)
+    return sdk.NewHandle(s)
 }
 
 //export qb_on_bar
 func qb_on_bar(h unsafe.Pointer, bar *C.qb_bar_t, pos *C.qb_position_t, out *C.qb_out_t) C.int {
-    s := reg.Load(h)
-    if s == nil { return -1 }
+    s, ok := sdk.LoadHandle[*MyStrategy](h)
+    if !ok { return -1 }
     sdk.WriteOut(out, s.OnBar(sdk.BarFromC(bar), sdk.PosFromC(pos)))
     return 0
 }
 
 //export qb_on_ticker
 func qb_on_ticker(h unsafe.Pointer, t *C.qb_ticker_t, pos *C.qb_position_t, out *C.qb_out_t) C.int {
-    s := reg.Load(h)
-    if s == nil { return -1 }
+    s, ok := sdk.LoadHandle[*MyStrategy](h)
+    if !ok { return -1 }
     sdk.WriteOut(out, s.OnTicker(sdk.TickerFromC(t), sdk.PosFromC(pos)))
     return 1
 }
 
 //export qb_snapshot
 func qb_snapshot(h unsafe.Pointer, buf *C.char, cap C.int) C.int {
-    return sdk.WriteCString(buf, int(cap), reg.Load(h).Snapshot())
+    s, ok := sdk.LoadHandle[*MyStrategy](h)
+    if !ok { return -1 }
+    return sdk.WriteCString(buf, int(cap), s.Snapshot())
 }
 
 //export qb_name
 func qb_name(_ unsafe.Pointer) *C.char { return C.CString("my-strategy") }
 
 //export qb_destroy
-func qb_destroy(h unsafe.Pointer) { reg.Delete(h) }
+func qb_destroy(h unsafe.Pointer) { sdk.DeleteHandle(h) }
 
 func main() {}
 ```
@@ -348,22 +348,22 @@ wire format or checksum:
 ```go
 //export qb_state_export
 func qb_state_export(h unsafe.Pointer, buf *C.char, cap C.int) C.int {
-    s := reg.Load(h)
-    if s == nil { return sdk.ExportErr }
+    s, ok := sdk.LoadHandle[*MyStrategy](h)
+    if !ok { return sdk.ExportErr }
     blob, err := sdk.BuildEnvelope(sdk.EnvelopeMeta{
         StrategyName: s.Name(), StrategyVersion: s.Version(),
         ExportedAtUnixMs: nowMs(), LastBarCloseUnixMs: s.LastBarCloseMs(), BarCount: s.BarCount(),
     }, s.StateSnapshot())
     if err != nil { return sdk.ExportErr }
-    n := sdk.WriteCString(buf, int(cap), blob)
-    if n < 0 { return sdk.ExportErrBufTooSmall } // buf too small -> caller retries larger
-    return n
+    // WriteStateExport returns ExportErrBufTooSmall (-2) without truncating when
+    // buf can't hold the whole envelope, so the runtime retries with a larger buf.
+    return sdk.WriteStateExport(buf, cap, blob)
 }
 
 //export qb_state_import
 func qb_state_import(h unsafe.Pointer, buf *C.char, blen C.int) C.int {
-    s := reg.Load(h)
-    if s == nil { return sdk.StateErrMalformed }
+    s, ok := sdk.LoadHandle[*MyStrategy](h)
+    if !ok { return sdk.StateErrMalformed }
     env, err := sdk.ParseEnvelope(sdk.ReadStateBuffer(buf, blen))
     if err != nil { return sdk.StateErrMalformed }
     if code := env.Validate(s.Name()); code != sdk.StateOK { return C.int(code) }

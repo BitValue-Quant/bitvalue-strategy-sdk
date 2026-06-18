@@ -164,6 +164,27 @@ func CRC32Hex(b []byte) string {
 	return fmt.Sprintf("0x%08x", crc32.ChecksumIEEE(b))
 }
 
+// abiCompatible reports whether a caller's ABI version is acceptable to this
+// v4 strategy: 3 (a v3 caller never invokes qb_state_*) or 4. Pure-Go seam for
+// CheckABI so it can be tested without cgo.
+func abiCompatible(v int) bool {
+	return v == ABIVersion || v == 3
+}
+
+// stateExportCode computes the qb_state_export return code for writing a blob
+// of blobLen bytes into a buffer of bufCap bytes, WITHOUT performing the write:
+// the byte count (>= 0) when the blob plus its null terminator fit, otherwise a
+// negative Export* code. Pure-Go seam for WriteStateExport's contract logic.
+func stateExportCode(blobLen, bufCap int) int {
+	if bufCap <= 0 {
+		return ExportErr
+	}
+	if blobLen+1 > bufCap { // +1 for the null terminator
+		return ExportErrBufTooSmall
+	}
+	return blobLen
+}
+
 // Canonicalize returns the canonical JSON encoding of raw per §4.4:
 //
 //  1. object keys sorted by UTF-8 byte order (recursively),

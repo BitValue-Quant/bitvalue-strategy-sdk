@@ -70,8 +70,6 @@ import (
     sdk "github.com/BitValue-Quant/bitvalue-strategy-sdk/go"
 )
 
-var reg = sdk.NewRegistry[*MyStrategy]()  // 即将在 sdk 中提供
-
 //export qb_create
 func qb_create(abiVersion C.int, jsonConfig *C.char) unsafe.Pointer {
     if !sdk.CheckABI(abiVersion) { return nil }
@@ -232,9 +230,9 @@ func qb_state_export(h unsafe.Pointer, buf *C.char, cap C.int) C.int {
         ExportedAtUnixMs: nowMs(), LastBarCloseUnixMs: s.LastBarCloseMs(), BarCount: s.BarCount(),
     }, s.StateSnapshot())
     if err != nil { return sdk.ExportErr }
-    n := sdk.WriteCString(buf, int(cap), blob)
-    if n < 0 { return sdk.ExportErrBufTooSmall } // buf 太小 -> 调用方放大重试
-    return n
+    // WriteStateExport 在 buf 容纳不下时返回 ExportErrBufTooSmall(-2) 且不截断，
+    // 让 runtime 放大 buf 重试（WriteCString 会截断并返回正数，不可用于 export）。
+    return sdk.WriteStateExport(buf, cap, blob)
 }
 
 //export qb_state_import
